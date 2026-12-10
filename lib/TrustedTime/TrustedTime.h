@@ -40,6 +40,11 @@ void note();
 // Call whenever a Wi-Fi station connection comes up. No-op while running.
 void startSync();
 
+// True once an SNTP sync completed since the chip last lost power (init() resets
+// it after a power-on). Software restarts and deep sleep keep the clock running;
+// a power-off restores only the persisted floor, which can be hours behind.
+bool syncedSincePowerOn();
+
 // Blocking SNTP sync with a deadline, for callers that need the wall clock
 // right now (e.g. progress-sync timestamps). Returns true when synced.
 bool syncNow(uint32_t timeoutMs);

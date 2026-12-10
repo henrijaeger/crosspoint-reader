@@ -50,7 +50,15 @@ struct Preferences {
 constexpr int SNTP_SYNC_STATUS_COMPLETED = 1;
 inline bool esp_sntp_enabled() { return enabled; }
 inline int sntp_get_sync_status() { return completed ? SNTP_SYNC_STATUS_COMPLETED : 0; }
-inline void sntp_set_time_sync_notification_cb(void (*)(timeval*)) {}
+inline void (*syncCallback)(timeval*) = nullptr;
+inline void sntp_set_time_sync_notification_cb(void (*cb)(timeval*)) { syncCallback = cb; }
+''',
+    "esp_attr.h": '#pragma once\n#define RTC_NOINIT_ATTR\n',
+    "esp_system.h": r'''
+#pragma once
+enum esp_reset_reason_t { ESP_RST_UNKNOWN, ESP_RST_POWERON, ESP_RST_SW, ESP_RST_DEEPSLEEP, ESP_RST_BROWNOUT };
+inline esp_reset_reason_t resetReason = ESP_RST_POWERON;
+inline esp_reset_reason_t esp_reset_reason() { return resetReason; }
 ''',
 }
 
@@ -58,6 +66,8 @@ CHECK = r'''
 #include <TrustedTime.h>
 #include <Arduino.h>
 #include <Preferences.h>
+#include <esp_sntp.h>
+#include <esp_system.h>
 #include <cassert>
 #include <cstring>
 int main() {
@@ -139,6 +149,24 @@ int main() {
   enabled = false;
   trustedtime::startSync();
   assert(strcmp(getenv("TZ"), "UTC0") == 0);
+
+  // syncedSincePowerOn(): set by the SNTP callback, reset by init() after a
+  // power-on, kept by init() after a software restart or deep sleep.
+  resetReason = ESP_RST_POWERON;
+  trustedtime::init();
+  assert(!trustedtime::syncedSincePowerOn());
+  assert(syncCallback != nullptr);
+  syncCallback(nullptr);  // sync during a power-on boot counts
+  assert(trustedtime::syncedSincePowerOn());
+  resetReason = ESP_RST_SW;
+  trustedtime::init();
+  assert(trustedtime::syncedSincePowerOn());
+  resetReason = ESP_RST_DEEPSLEEP;
+  trustedtime::init();
+  assert(trustedtime::syncedSincePowerOn());
+  resetReason = ESP_RST_POWERON;
+  trustedtime::init();
+  assert(!trustedtime::syncedSincePowerOn());
 }
 '''
 

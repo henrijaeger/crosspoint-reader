@@ -44,6 +44,8 @@
 #include "activities/ActivityManager.h"
 #include "activities/settings/SdFirmwareUpdateActivity.h"
 #include "components/UITheme.h"
+#include "doormode/DoorMode.h"
+#include "doormode/DoorModeStore.h"
 #include "fontIds.h"
 #include "platform/UsbSerialJtagHandoff.h"
 #include "util/ButtonNavigator.h"
@@ -465,9 +467,21 @@ static bool holdSleepWhileUsbPowered() {
 #endif
 
 // Enter deep sleep mode
+// Inactivity timer for auto-sleep; file scope so door mode can reset it.
+static unsigned long lastActivityTime = 0;
+
 void enterDeepSleep(bool fromTimeout = false) {
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
-  APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
+  // doorsign fork: after a resumed door session no activity exists yet; keep the saved value.
+  if (!doormode::continuingAfterSession()) APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
+
+  // Door mode (doorsign fork): at the office, show the status server's screen instead of sleeping.
+  if (doormode::runIfAtOffice()) {
+    lastActivityTime = millis();
+    renderer.promoteNextRefresh(HalDisplay::FULL_REFRESH);
+    activityManager.requestUpdate(true);
+    return;
+  }
 
   // Sleep may end in a power-off (battery death, latch); persist the clock
   // floor now so a later cold boot resumes from it.
@@ -667,6 +681,7 @@ void setup() {
   RECENT_BOOKS.loadFromFile();
   I18N.setLanguage(static_cast<Language>(SETTINGS.language));
   KOREADER_STORE.loadFromFile();
+  DOOR_STORE.loadFromFile();
   OPDS_STORE.loadFromFile();
   OPDS_TOKENS.loadFromFile();
   LCP_PASSPHRASES.loadFromFile();
@@ -709,6 +724,7 @@ void setup() {
       if (!wakeHoldVerified && SETTINGS.shortPwrBtn != CrossPointSettings::SHORT_PWRBTN::SLEEP &&
           !(FREEINK_DEVICE_PICCO && gpio.isUsbConnected())) {
         LOG_DBG("MAIN", "Power-button wake not held through verification, sleeping");
+        doormode::returnToScheduledSleepIfPending();  // doorsign fork: keep the door's timer wake
         Storage.prepareForDeepSleep();
         powerManager.startDeepSleep(gpio);
       }
@@ -758,6 +774,9 @@ void setup() {
   bool needsWakeRefresh = false;
 
   setupDisplayAndFonts(resume != BootResume::Splash);
+
+  // Door mode (doorsign fork): a timer wake from scheduled door sleep resumes the door session.
+  if (doormode::resumeAfterScheduledWake()) enterDeepSleep();
 
   switch (resume) {
     case BootResume::Silent:
@@ -844,6 +863,7 @@ void setup() {
   }
 
   allowSleepAt = millis() + 2000;
+  lastActivityTime = millis();  // doorsign fork: start the inactivity timer after setup, as upstream did
 }
 
 void loop() {
@@ -929,7 +949,6 @@ void loop() {
   }
 
   // Check for any user activity (button press or release) or active background work
-  static unsigned long lastActivityTime = millis();
   if (gpio.wasAnyPressed() || gpio.wasAnyReleased() || gpio.wasTouchActivity() || halTiltSensor.hadActivity() ||
       remoteActed || activityManager.preventAutoSleep()) {
     lastActivityTime = millis();         // Reset inactivity timer

@@ -3,7 +3,9 @@
 #include <Arduino.h>
 #include <Logging.h>
 #include <Preferences.h>
+#include <esp_attr.h>
 #include <esp_sntp.h>
+#include <esp_system.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -62,8 +64,16 @@ void writeFloor(const int64_t value) {
   prefs.end();
 }
 
+// Set by the SNTP callback in RTC memory: survives software restarts and deep
+// sleep, which keep the system clock running, but not a power-off.
+constexpr uint32_t SYNCED_MAGIC = 0x53594e43;  // "SYNC"
+RTC_NOINIT_ATTR uint32_t syncedMagic;
+
 // SNTP sync callback (lwIP task context; Preferences/NVS is mutex-guarded).
-void onTimeSynced(struct timeval*) { note(); }
+void onTimeSynced(struct timeval*) {
+  syncedMagic = SYNCED_MAGIC;
+  note();
+}
 
 void configureSntp() {
   // SNTP uses UTC epochs regardless of the display timezone. Copy TZ before
@@ -78,6 +88,9 @@ void configureSntp() {
 
 void init() {
   sntp_set_time_sync_notification_cb(&onTimeSynced);
+  // RTC_NOINIT memory holds garbage after a power-on; a restart or deep sleep keeps it.
+  const esp_reset_reason_t reason = esp_reset_reason();
+  if (reason == ESP_RST_POWERON || reason == ESP_RST_BROWNOUT || reason == ESP_RST_UNKNOWN) syncedMagic = 0;
   const int64_t floor = readFloor();
   if (floor < MIN_VALID_EPOCH) return;
   raiseFloor(floor);
@@ -122,6 +135,8 @@ void startSync() {
   if (esp_sntp_enabled()) return;  // running; the sync callback handles the rest
   configureSntp();
 }
+
+bool syncedSincePowerOn() { return syncedMagic == SYNCED_MAGIC; }
 
 bool syncNow(const uint32_t timeoutMs) {
   // configureSntp() (configTzTime) restarts SNTP if already running.
